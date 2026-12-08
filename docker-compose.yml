@@ -1,0 +1,102 @@
+# Local stack that needs no provider API key.
+# mock speaks the OpenAI HTTP API and is the gateway's OpenAI base URL.
+# The demo key and admin token below are for a laptop only.
+# Prometheus and Grafana are part of the stack; the published Locust run
+# started only postgres, redis, mock, and gateway.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: llmgate
+      POSTGRES_PASSWORD: llmgate
+      POSTGRES_DB: llmgate
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmgate -d llmgate"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis/redis-stack-server:7.4.0-v1
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mock:
+    build: ./mock_upstream
+    environment:
+      MOCK_LATENCY_MS: "25"
+      MOCK_JITTER_MS: "0"
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    build: .
+    environment:
+      LLMGATE_ENVIRONMENT: development
+      LLMGATE_DATABASE_URL: postgresql+asyncpg://llmgate:llmgate@postgres:5432/llmgate
+      LLMGATE_REDIS_URL: redis://redis:6379/0
+      LLMGATE_RUN_MIGRATIONS: "true"
+      LLMGATE_AUTH_ENABLED: "true"
+      LLMGATE_ADMIN_TOKEN: local-admin-token
+      LLMGATE_DEMO_KEY: lg_demo_local_dev_key
+      LLMGATE_OPENAI_API_KEY: mock
+      LLMGATE_OPENAI_BASE_URL: http://mock:8080/v1
+      LLMGATE_ANTHROPIC_API_KEY: ""
+      LLMGATE_GEMINI_API_KEY: ""
+      LLMGATE_CACHE_ENABLED: "true"
+      LLMGATE_SEMANTIC_CACHE_ENABLED: "true"
+      LLMGATE_PII_REDACTION_ENABLED: "true"
+      LLMGATE_INJECTION_POLICY: block
+      LLMGATE_LOG_LEVEL: INFO
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - gateway
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:

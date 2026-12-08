@@ -1,0 +1,37 @@
+{
+  "models": {
+    "gpt-4o": {
+      "targets": [{ "provider": "openai", "model": "gpt-4o" }]
+    },
+    "gpt-4o-mini": {
+      "targets": [
+        { "provider": "openai", "model": "gpt-4o-mini" },
+        { "provider": "anthropic", "model": "claude-3-5-haiku-latest" }
+      ]
+    },
+    "claude-3-5-haiku-latest": {
+      "targets": [
+        { "provider": "anthropic", "model": "claude-3-5-haiku-latest" },
+        { "provider": "openai", "model": "gpt-4o-mini" }
+      ]
+    },
+    "claude-3-5-sonnet-latest": {
+      "targets": [{ "provider": "anthropic", "model": "claude-3-5-sonnet-latest" }]
+    },
+    "gemini-2.0-flash": {
+      "targets": [
+        { "provider": "gemini", "model": "gemini-2.0-flash" },
+        { "provider": "openai", "model": "gpt-4o-mini" }
+      ]
+    },
+    "mock-chat": {
+      "targets": [{ "provider": "openai", "model": "mock-chat" }]
+    },
+    "text-embedding-3-small": {
+      "targets": [{ "provider": "openai", "model": "text-embedding-3-small" }]
+    },
+    "text-embedding-004": {
+      "targets": [{ "provider": "gemini", "model": "text-embedding-004" }]
+    }
+  }
+}
