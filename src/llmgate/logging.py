@@ -1,4 +1,8 @@
-"""Structured JSON logs. Prompt bodies are not written."""
+"""Structured JSON logs. Prompt bodies are not written.
+
+The middleware logs the access line. ``GatewayService._finish`` logs model,
+tokens, cache status, and the key prefix.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,17 @@ import structlog
 
 
 def configure_logging(level: str) -> None:
+    """Send structlog records as one JSON object per line.
+
+    Args:
+        level: Name such as INFO. Unknown names fall back to INFO.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
     numeric = getattr(logging, level.upper(), logging.INFO)
     structlog.configure(
         processors=[
@@ -23,4 +38,12 @@ def configure_logging(level: str) -> None:
 
 
 def get_logger() -> Any:
+    """Return the process logger. Bind request_id in middleware before you log.
+
+    Returns:
+        A structlog bound logger.
+
+    Raises:
+        Nothing.
+    """
     return structlog.get_logger()

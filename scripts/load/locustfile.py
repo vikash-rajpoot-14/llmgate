@@ -2,6 +2,8 @@
 
 The host and the cache mode come from the environment so one file can measure
 a direct mock call, a gateway miss, and a gateway exact-cache hit.
+``docs/BENCHMARKS.md`` is the record of the run that used this file.
+The script does not compute percentiles itself. Locust does.
 """
 
 from __future__ import annotations

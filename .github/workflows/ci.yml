@@ -1,3 +1,6 @@
+# Pull requests and pushes to main.
+# quality: ruff, mypy --strict, pytest with an 80% coverage floor.
+# docker: build the gateway image and the mock upstream image. It does not run them.
 name: CI
 
 on:

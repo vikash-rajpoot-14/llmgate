@@ -1,4 +1,9 @@
-"""FastAPI application factory."""
+"""FastAPI application factory.
+
+Lifespan is where a real process opens Redis, Postgres, and the semantic
+index, then seeds the demo key. Tests pass a ready ``AppContext`` and skip
+that. GatewayError becomes the OpenAI error JSON here, not in the route.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +30,18 @@ logger = get_logger()
 
 
 def create_app(settings: Settings | None = None, context: AppContext | None = None) -> FastAPI:
+    """Build the FastAPI app. Pass context in tests to skip real Redis and Postgres.
+
+    Args:
+        settings: None reads LLMGATE_* via get_settings.
+        context: Prebuilt AppContext. Lifespan will not open new connections.
+
+    Returns:
+        FastAPI app with request-id middleware and the three routers.
+
+    Raises:
+        ValueError from Settings if production is configured with the demo token.
+    """
     resolved = settings or get_settings()
     configure_logging(resolved.log_level)
 

@@ -1,4 +1,9 @@
-"""Try each configured target, with retries and a circuit breaker."""
+"""Pick a provider for a public model name and survive a bad upstream.
+
+Called from ``GatewayService`` after the cache misses. ``complete`` and
+``embeddings`` share ``_retry``. ``stream`` has its own loop because a
+chunk that already reached the client cannot be retried.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,12 @@ T = TypeVar("T")
 
 
 class Router:
+    """Walks the fallback chain for one public model.
+
+    The first target is the primary. Later targets run only after the
+    primary's retries are exhausted, its circuit is open, or it is not configured.
+    """
+
     def __init__(
         self,
         settings: Settings,
@@ -49,6 +60,20 @@ class Router:
         public_model: str,
         request_id: str,
     ) -> ChatResult:
+        """Call providers in route order until one returns a completion.
+
+        Args:
+            body: Provider payload. Messages are already redacted.
+            public_model: Model name the client sent.
+            request_id: Stamped onto ``chatcmpl-{request_id}``.
+
+        Returns:
+            Normalized ``ChatResult``.
+
+        Raises:
+            NonRetryableProviderError: 400 or 422, which is the client's fault.
+            AllProvidersFailed: Every target failed in a retryable way or was down.
+        """
         errors: list[str] = []
         targets = self.routes.resolve(public_model)
         for index, target in enumerate(targets):
@@ -79,6 +104,8 @@ class Router:
             except RetryableProviderError as exc:
                 errors.append(f"{target.provider}: {exc.message}")
             except NonRetryableProviderError as exc:
+                # 400/422 means the prompt is bad for every provider, so do not fall through.
+                # "not_supported" is the exception: embeddings may exist on the next target.
                 if exc.code != "not_supported" and (last or exc.status_code in {400, 422}):
                     raise
                 if last:
@@ -92,6 +119,19 @@ class Router:
         *,
         public_model: str,
     ) -> EmbeddingResult:
+        """Same fallback rules as ``complete``, for the embeddings endpoint.
+
+        Args:
+            body: Embeddings request, with string input already redacted.
+            public_model: Model name the client sent.
+
+        Returns:
+            Normalized embedding list.
+
+        Raises:
+            NonRetryableProviderError: Bad request, or the last target cannot embed.
+            AllProvidersFailed: No configured target produced vectors.
+        """
         errors: list[str] = []
         targets = self.routes.resolve(public_model)
         for index, target in enumerate(targets):
@@ -135,6 +175,25 @@ class Router:
         public_model: str,
         request_id: str,
     ) -> AsyncIterator[StreamChunk]:
+        """Stream from the first healthy target.
+
+        A retryable error before the first chunk tries again, then the next
+        target. After a chunk has been yielded, the error propagates: the
+        client already has a partial answer.
+
+        Args:
+            body: Redacted chat payload.
+            public_model: Model name the client sent.
+            request_id: Written into each OpenAI chunk id.
+
+        Yields:
+            ``StreamChunk`` values. ``data is None`` is the terminal ``[DONE]``.
+
+        Raises:
+            NonRetryableProviderError: Upstream rejected the body.
+            RetryableProviderError: Failure after the stream had already started.
+            AllProvidersFailed: No target produced a chunk.
+        """
         errors: list[str] = []
         targets = self.routes.resolve(public_model)
         for target in targets:
@@ -172,6 +231,7 @@ class Router:
                 except RetryableProviderError as exc:
                     self.on_provider_error(provider.name, "retryable")
                     await breaker.record_failure()
+                    # Bytes may already be on the wire. Falling back now would duplicate text.
                     if yielded:
                         raise
                     attempt += 1

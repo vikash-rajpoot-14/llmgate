@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from llmgate.cache.exact import TextRedis
 from llmgate.errors import GatewayUnavailable, RateLimitError
 
-# ARGV: capacity, refill_per_ms, cost, now_ms, ttl_ms, force (0/1)
+# Token bucket, one Redis hash per limit.
+# tokens refill continuously: refill_per_ms = capacity / 60_000,
+# so a 60 RPM key gains 0.001 token each millisecond (one full token per second).
+# ARGV: capacity, refill_per_ms, cost, now_ms, ttl_ms, force (0/1).
+# force=1 is the post-call completion charge: it may drain the bucket to zero
+# but must not 429 a response we already paid the provider for.
 TOKEN_BUCKET_LUA = """
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
@@ -54,18 +59,42 @@ return {allowed, tokens, retry_after_ms}
 
 @dataclass(frozen=True)
 class LimitDecision:
+    """Result of one Lua token-bucket call.
+
+    allowed is false when the bucket could not cover cost. retry_after_seconds is how long the caller should wait.
+    """
+
     allowed: bool
     remaining: float
     retry_after_seconds: float
 
 
 class RateLimiter:
+    """Two buckets per key: ``:rl:rpm:`` costs 1, ``:rl:tpm:`` costs tokens.
+
+    Redis down raises ``GatewayUnavailable`` (fail closed). A missing limit
+    would otherwise let a flood through.
+    """
+
     def __init__(self, redis: TextRedis, *, prefix: str, clock: Callable[[], float] | None = None) -> None:
         self.redis = redis
         self.prefix = prefix
         self.clock = clock or time.time
 
     async def consume(self, key_id: str, *, rpm_limit: int, tpm_limit: int, token_cost: int) -> None:
+        """Take one request and ``token_cost`` tokens, or raise 429.
+
+        Args:
+            key_id: Virtual key id, not the secret.
+            rpm_limit: Bucket capacity per minute for requests.
+            tpm_limit: Bucket capacity per minute for tokens.
+            token_cost: Prompt estimate (about 4 characters per token).
+
+        Raises:
+            RateLimitError: Not enough tokens. ``retry_after`` is seconds until
+                the bucket would cover ``cost`` at the steady refill rate.
+            GatewayUnavailable: Redis or the Lua reply is unusable.
+        """
         rpm = await self._take(f"{self.prefix}:rl:rpm:{key_id}", rpm_limit, 1, force=False)
         if not rpm.allowed:
             raise RateLimitError(
@@ -100,6 +129,7 @@ class RateLimiter:
     async def _take(self, key: str, capacity: int, cost: int, *, force: bool) -> LimitDecision:
         if capacity <= 0:
             raise RateLimitError("Rate limit is zero", retry_after=60)
+        # Full bucket every 60s, spread evenly. 60_000 ms, not 60, because now_ms is milliseconds.
         refill_per_ms = capacity / 60_000
         now_ms = str(int(self.clock() * 1000))
         try:

@@ -1,4 +1,13 @@
-"""Redis vector search over prompt embeddings."""
+"""Semantic cache: nearest stored answer for a similar prompt.
+
+Sits behind the exact cache in ``GatewayService._read_cache``. The exact
+key is a hash of the full request. This index is a Redis Stack HNSW of
+the prompt text only, filtered by model name, so "the cat sat on the mat"
+can hit "the cat sat on a mat" when cosine similarity clears the threshold.
+
+Redis COSINE distance is ``1 - similarity``. A configured threshold of
+0.95 therefore accepts only distances of 0.05 or less.
+"""
 
 from __future__ import annotations
 
@@ -16,16 +25,74 @@ _TAG_SPECIALS = set(r",.<>{}[]\"':;!@#$%^&*()-+=~|")
 
 
 class VectorRedis(Protocol):
-    async def hset(self, name: str, mapping: dict[str, str | bytes]) -> object: ...
+    """Binary-safe Redis commands for the HNSW index.
 
-    async def expire(self, name: str, time: int) -> object: ...
+    decode_responses must be false so the float32 embedding is not decoded as text.
+    """
 
-    async def execute_command(self, *args: str | bytes | int) -> object: ...
+    async def hset(self, name: str, mapping: dict[str, str | bytes]) -> object:
+        """Write the hash fields for one semantic entry.
 
-    async def aclose(self) -> None: ...
+        Args:
+            name: Key under the sem prefix.
+            mapping: model, payload, and raw embedding bytes.
+
+        Returns:
+            Redis reply, ignored.
+
+        Raises:
+            Nothing.
+        """
+        ...
+
+    async def expire(self, name: str, time: int) -> object:
+        """Set the TTL on a semantic hash. The index does not expire fields by itself.
+
+        Args:
+            name: Hash key.
+            time: TTL in seconds.
+
+        Returns:
+            Redis reply, ignored.
+
+        Raises:
+            Nothing.
+        """
+        ...
+
+    async def execute_command(self, *args: str | bytes | int) -> object:
+        """Run FT.CREATE or FT.SEARCH. Arguments include raw vector bytes.
+
+        Args:
+            args: Command words. Bytes pass through as binary bulk strings.
+
+        Returns:
+            The Redis reply, RESP2 array or RESP3 dict for searches.
+
+        Raises:
+            Nothing.
+        """
+        ...
+
+    async def aclose(self) -> None:
+        """Close the binary client.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
+        ...
 
 
 class SemanticCache:
+    """KNN lookup over prompt embeddings stored as Redis hashes.
+
+    ``available`` stays false when RediSearch is missing. Exact cache
+    still works; ``/readyz`` reports ``semantic_cache: unavailable``.
+    """
+
     def __init__(
         self,
         redis: VectorRedis,
@@ -48,6 +115,15 @@ class SemanticCache:
         self.index_name = f"{prefix}:sem:idx"
 
     async def setup(self) -> None:
+        """Create the HNSW index, or mark the cache unavailable.
+
+        An "already exists" error is success: another worker created it.
+        Any other error (including unknown command ``FT.CREATE``) disables
+        semantic lookup for this process.
+
+        Raises:
+            Nothing. Failures are logged.
+        """
         if not self.enabled:
             self.available = False
             return
@@ -64,6 +140,14 @@ class SemanticCache:
         self.available = True
 
     def create_command(self) -> tuple[str | int, ...]:
+        """FT.CREATE words for a COSINE HNSW index.
+
+        Returns:
+            Tuple passed to execute_command. The 6 counts TYPE, DIM, and DISTANCE_METRIC.
+
+        Raises:
+            Nothing.
+        """
         return (
             "FT.CREATE",
             self.index_name,
@@ -90,6 +174,18 @@ class SemanticCache:
         )
 
     async def get(self, model: str, text: str) -> CacheEntry | None:
+        """Return the nearest cached answer for this model if it clears the similarity threshold.
+
+        Args:
+            model: Public model name, used as a TAG filter.
+            text: Original prompt text.
+
+        Returns:
+            CacheEntry or None. None also means the index is down or the embedder dimension mismatched.
+
+        Raises:
+            Nothing.
+        """
         if not self.available or not text.strip():
             return None
         try:
@@ -104,18 +200,32 @@ class SemanticCache:
         if found is None:
             return None
         distance, payload = found
-        # Redis COSINE distance is 1 - cosine similarity.
+        # threshold 0.95 => distance must be <= 0.05. Farther neighbors are misses.
         if distance > (1.0 - self.threshold):
             return None
         return load_entry(payload)
 
     async def set(self, model: str, text: str, entry: CacheEntry) -> None:
+        """Store one prompt vector and its response. Failures are logged.
+
+        Args:
+            model: TAG value.
+            text: Text to embed.
+            entry: Payload to return on a future hit.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
         if not self.available or not text.strip():
             return
         try:
             vector = await self.embedder.embed(text)
             if len(vector) != self.dim:
                 return None
+            # Each prompt is its own hash. The index prefix is ``{prefix}:sem:``.
             key = f"{self.prefix}:sem:{uuid.uuid4().hex}"
             await self.redis.hset(
                 key,
@@ -131,6 +241,12 @@ class SemanticCache:
         return None
 
     def search_command(self, model: str, vector: list[float]) -> tuple[str | bytes | int, ...]:
+        """Build ``FT.SEARCH`` for the nearest neighbor of this model only.
+
+        Hyphens in model names are tag-escaped. ``DIALECT 2`` is what makes
+        Redis Stack return the distance under the ``dist`` alias. redis-py
+        may hand that back as RESP3 (a dict) or the older flat array.
+        """
         query = f"@model:{{{escape_tag(model)}}}=>[KNN 1 @embedding $vec AS dist]"
         return (
             "FT.SEARCH",
@@ -152,10 +268,32 @@ class SemanticCache:
 
 
 def pack_vector(vector: list[float]) -> bytes:
+    """Pack floats little-endian for Redis VECTOR.
+
+    Args:
+        vector: Embedder output.
+
+    Returns:
+        Raw bytes. Length is 4 times the dimension.
+
+    Raises:
+        Nothing.
+    """
     return struct.pack(f"<{len(vector)}f", *vector)
 
 
 def escape_tag(value: str) -> str:
+    """Escape Redis TAG punctuation so a model id like gpt-4o-mini is one tag.
+
+    Args:
+        value: Model name.
+
+    Returns:
+        Escaped tag body, without the surrounding braces.
+
+    Raises:
+        Nothing.
+    """
     return "".join(f"\\{char}" if char in _TAG_SPECIALS else char for char in value)
 
 

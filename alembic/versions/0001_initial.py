@@ -1,5 +1,9 @@
 """Initial virtual keys and usage ledger.
 
+Creates ``api_keys`` (hashed secrets, limits, budget) and ``usage_records``
+(one row per completed gateway call). The process applies this on startup
+when LLMGATE_RUN_MIGRATIONS is true. Later revisions should chain off 0001.
+
 Revision ID: 0001
 Revises:
 Create Date: 2026-12-08

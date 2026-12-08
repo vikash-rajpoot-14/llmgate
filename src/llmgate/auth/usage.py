@@ -1,4 +1,9 @@
-"""Append-only usage ledger."""
+"""Append-only usage ledger.
+
+``GatewayService._finish`` inserts one row per completed call, including
+cache hits (those have cost 0). The admin ``/usage`` route and the CLI
+read the same table.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +21,8 @@ from llmgate.db.session import session_scope
 
 @dataclass(frozen=True)
 class ModelUsage:
+    """One model row inside a usage summary."""
+
     model: str
     requests: int
     total_tokens: int
@@ -24,6 +31,8 @@ class ModelUsage:
 
 @dataclass(frozen=True)
 class UsageSummary:
+    """Totals for a time window. cost_usd is the sum of stored estimates, including zeros from cache hits."""
+
     requests: int
     prompt_tokens: int
     completion_tokens: int
@@ -50,6 +59,8 @@ def _int(value: object) -> int:
 
 
 class UsageService:
+    """Append-only writer and the admin summary query for usage_records."""
+
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self.sessions = sessions
 
@@ -67,6 +78,26 @@ class UsageService:
         cache_status: str,
         status_code: int,
     ) -> None:
+        """Insert one ledger row. Called from GatewayService._finish for hits and misses.
+
+        Args:
+            request_id: Gateway request id.
+            api_key_id: Key id, or None when auth is disabled.
+            model: Public model name.
+            provider: Adapter that served the call, or the cached provider.
+            prompt_tokens: Provider usage or the character estimate.
+            completion_tokens: Provider usage or the character estimate.
+            cost_usd: List-price estimate. Zero on a cache hit.
+            latency_ms: Wall time inside the gateway, including a cache hit.
+            cache_status: hit, semantic, miss, bypass, skip, or off.
+            status_code: HTTP status recorded for this completion. Successes are 200.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
         row = UsageRecord(
             id=str(uuid.uuid4()),
             request_id=request_id,
@@ -86,6 +117,18 @@ class UsageService:
             session.add(row)
 
     async def summary(self, *, key_id: str | None, hours: int) -> UsageSummary:
+        """Aggregate the ledger since now minus hours.
+
+        Args:
+            key_id: Optional filter.
+            hours: Lookback window.
+
+        Returns:
+            UsageSummary including a per-model breakdown.
+
+        Raises:
+            Nothing.
+        """
         since = datetime.now(UTC) - timedelta(hours=hours)
         async with session_scope(self.sessions) as session:
             totals_stmt = select(

@@ -1,4 +1,8 @@
-"""Postgres tables for virtual keys and usage."""
+"""Postgres tables for virtual keys and usage.
+
+``ApiKey`` is read on every authenticated request. ``UsageRecord`` is
+appended after the response is known.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,11 @@ from llmgate.db.base import Base
 
 
 class ApiKey(Base):
+    """One virtual key. key_hash is unique. models_csv empty means no allowlist.
+
+    budget_usd NULL is unlimited. spent_usd resets when the 30-day window rolls.
+    """
+
     __tablename__ = "api_keys"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -30,6 +39,11 @@ class ApiKey(Base):
 
 
 class UsageRecord(Base):
+    """One completed gateway call. Cache hits are rows with cost_usd 0.
+
+    This is the source for the admin usage API and the CLI. Prometheus is a separate counter.
+    """
+
     __tablename__ = "usage_records"
     __table_args__ = (Index("ix_usage_created_key", "created_at", "api_key_id"),)
 

@@ -1,4 +1,8 @@
-"""Administration commands for virtual keys and usage."""
+"""Administration commands for virtual keys and usage.
+
+Talks to the same Postgres tables as ``/admin``. It does not go through
+the HTTP pipeline, so it does not bill tokens or call a provider.
+"""
 
 from __future__ import annotations
 

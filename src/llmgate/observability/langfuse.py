@@ -1,4 +1,8 @@
-"""Best-effort Langfuse ingestion. Prompt text is not sent."""
+"""Best-effort Langfuse ingestion. Prompt text is not sent.
+
+Called at the end of ``_finish``. A network error is logged and does not
+fail the client response.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,11 @@ logger = get_logger()
 
 
 class LangfuseClient:
+    """Posts a trace and a generation to Langfuse when both keys are set.
+
+    The body is metadata: model, tokens, cost, cache status, key prefix. Prompt text is omitted on purpose.
+    """
+
     def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
         self.enabled = bool(settings.langfuse_enabled and settings.langfuse_public_key and settings.langfuse_secret_key)
         token = f"{settings.langfuse_public_key}:{settings.langfuse_secret_key}".encode()
@@ -36,6 +45,24 @@ class LangfuseClient:
         cache_status: str,
         key_prefix: str | None,
     ) -> None:
+        """Send one ingestion batch. Failures are logged and swallowed.
+
+        Args:
+            request_id: Hashed into a 32-hex trace id.
+            model: Public model.
+            provider: Adapter or cache provider.
+            prompt_tokens: Counted tokens.
+            completion_tokens: Counted tokens.
+            cost_usd: Stored estimate.
+            cache_status: hit, miss, and the other cache labels.
+            key_prefix: First characters of the secret, or None.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
         if not self.enabled:
             return
         now = datetime.now(UTC).isoformat()

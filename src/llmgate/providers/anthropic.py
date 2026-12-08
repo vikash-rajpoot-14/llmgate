@@ -1,4 +1,15 @@
-"""Anthropic Messages API, normalized to the OpenAI chat schema."""
+"""Anthropic Messages API, normalized to the OpenAI chat schema.
+
+Non-streaming: ``content[].text`` becomes ``choices[0].message.content``,
+and ``stop_reason`` ``end_turn`` becomes ``stop``. Tool-use blocks are
+JSON dumped into that same string. They are not OpenAI ``tool_calls``.
+
+Streaming: Anthropic's event types are rewritten as OpenAI chunks.
+``message_start`` emits the assistant role and captures input tokens.
+``content_block_delta`` with ``text_delta`` emits a content chunk.
+``message_delta`` emits the finish reason and output tokens.
+The gateway then appends ``data: [DONE]``.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +36,8 @@ _STOP = {
 
 
 class AnthropicProvider(BaseProvider):
+    """Messages API adapter. max_tokens defaults to 1024 because Anthropic requires it."""
+
     def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
         super().__init__("anthropic", configured=bool(settings.anthropic_api_key))
         self._settings = settings
@@ -69,6 +82,20 @@ class AnthropicProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> ChatResult:
+        """POST /v1/messages and map the result to a chat completion.
+
+        Args:
+            body: OpenAI-shaped body. messages are converted.
+            upstream_model: Anthropic model id.
+            public_model: Name on the gateway response.
+            request_id: chatcmpl id suffix.
+
+        Returns:
+            ChatResult.
+
+        Raises:
+            RetryableProviderError or NonRetryableProviderError.
+        """
         try:
             response = await self._client.post(
                 self._url(),
@@ -110,6 +137,20 @@ class AnthropicProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> AsyncIterator[StreamChunk]:
+        """Translate Anthropic SSE events into OpenAI chunks. See the module docstring for the event map.
+
+        Args:
+            body: OpenAI-shaped body.
+            upstream_model: Anthropic model.
+            public_model: Response model.
+            request_id: Chunk id suffix.
+
+        Returns:
+            StreamChunk iterator ending with data None.
+
+        Raises:
+            Provider errors when the HTTP status is bad, before any chunk is yielded.
+        """
         try:
             async with self._client.stream(
                 "POST",
@@ -132,6 +173,7 @@ class AnthropicProvider(BaseProvider):
                     if not isinstance(event, dict):
                         continue
                     kind = event.get("type")
+                    # Anthropic event -> OpenAI chunk. Other event types are ignored.
                     if kind == "message_start":
                         message = event.get("message")
                         started_usage: dict[str, Any] = {}

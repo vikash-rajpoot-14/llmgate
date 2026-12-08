@@ -1,4 +1,19 @@
-"""Chat and embedding orchestration."""
+"""Orchestrates one chat or embedding call from auth through the ledger.
+
+This is the request pipeline. ``POST /v1/chat/completions`` in
+``api/routes.py`` only parses JSON and calls ``GatewayService.chat``.
+The steps inside ``chat`` are the order to walk in an interview:
+
+1. Validate the body.
+2. Authenticate the virtual key, allowlist, and budget.
+3. Score the original text for prompt injection.
+4. Reserve RPM and an estimated TPM charge.
+5. Redact PII on a copy of the messages.
+6. Look up the exact cache, then the semantic cache.
+7. On a miss, call ``Router`` (retries, circuit breaker, fallbacks).
+8. Optionally restore PII, store the cache, charge completion tokens.
+9. ``_finish`` writes usage, cost, metrics, and the Langfuse metadata.
+"""
 
 from __future__ import annotations
 
@@ -49,6 +64,11 @@ logger = get_logger()
 
 
 class GatewayService:
+    """Runs the chat and embedding pipelines against the wired dependencies.
+
+    The route layer does not know about providers. This class does.
+    """
+
     def __init__(
         self,
         settings: Settings,
@@ -87,18 +107,39 @@ class GatewayService:
         cache_header: str | None,
         request_id: str,
     ) -> Response:
+        """Run one chat completion and return a JSON or SSE response.
+
+        Args:
+            body: Raw JSON object from the client, OpenAI chat shape.
+            api_key: Bearer token, or None when the header is missing.
+            cache_header: Value of ``X-LLMGate-Cache``, if the client sent one.
+            request_id: Id already chosen by the middleware.
+
+        Returns:
+            ``JSONResponse`` or ``StreamingResponse`` with gateway headers.
+
+        Raises:
+            GatewayError: Auth, budget, injection, rate limit, or provider failure.
+            The API layer turns that into the OpenAI error envelope.
+        """
         started = time.perf_counter()
+        # 1. Shape check. Extra fields stay in ``body`` so the OpenAI adapter can forward them.
         parsed = _parse_chat(body)
+        # 2. Key hash lookup, model allowlist, and the pre-call budget check.
         key = await self._authorize(api_key, parsed.model)
+        # 3. Injection sees the original text, before placeholders replace emails and such.
         original_text = messages_text(body.get("messages"))
         verdict = await self.injection.inspect(original_text)
         if self.injection.policy == "block" and verdict.reasons:
             raise InjectionBlockedError("Request blocked by the prompt-injection policy")
         injection_header = "flagged" if verdict.reasons else None
+        # 4. RPM costs 1. TPM reserves a chars/4 estimate; completion tokens are charged later.
         prompt_estimate = estimate_tokens(original_text)
         await self._limit(key, prompt_estimate)
+        # 5. Redact a copy. The cache fingerprint below still uses the original body.
         redacted_messages, pii_map = self.pii.redact_messages(_messages(body))
         eligibility = cache_eligibility(body, cache_header, enabled=self.settings.cache_enabled)
+        # Exact key: sha256 of model, messages, sampling params. ``stream`` is excluded.
         digest = fingerprint(body)
         if eligibility == "use":
             cached = await self._read_cache(parsed.model, original_text, digest, tools=bool(body.get("tools")))
@@ -132,9 +173,11 @@ class GatewayService:
                     )
                 return JSONResponse(entry.payload, headers=headers)
 
+        # 7. Provider sees redacted messages. The client-facing model name stays on the response.
         upstream = dict(body)
         upstream["messages"] = redacted_messages
         cache_status = eligibility if eligibility in {"bypass", "off", "skip"} else "miss"
+        # Placeholders can split across SSE chunks, so restore buffers the whole answer first.
         if parsed.stream and self.settings.pii_restore_in_response and pii_map:
             return await self._buffered_stream(
                 upstream=upstream,
@@ -152,6 +195,7 @@ class GatewayService:
             )
         if parsed.stream:
             stream = self.router.stream(upstream, public_model=parsed.model, request_id=request_id)
+            # Pull the first event before sending headers so a total failure is still JSON.
             first = await _prime(stream)
             provider_name = first.provider if first is not None and first.provider else "stream"
             generator = self._forward_stream(
@@ -187,6 +231,7 @@ class GatewayService:
         completion_tokens = result.completion_tokens
         if completion_tokens == 0:
             completion_tokens = estimate_tokens(_assistant_text(payload))
+        # List-price estimate, not a provider invoice. Cache hits pass cost 0 into _finish.
         cost = usage_cost(parsed.model, prompt_tokens, completion_tokens, self.prices)
         entry = CacheEntry(
             provider=result.provider,
@@ -229,6 +274,20 @@ class GatewayService:
         cache_header: str | None,
         request_id: str,
     ) -> Response:
+        """Run the embeddings pipeline: auth, budget, TPM reserve, redact, exact cache, provider, ledger.
+
+        Args:
+            body: Raw JSON.
+            api_key: Bearer secret or None.
+            cache_header: X-LLMGate-Cache or None.
+            request_id: From middleware.
+
+        Returns:
+            JSONResponse with the embedding list.
+
+        Raises:
+            GatewayError on auth, budget, rate limit, or provider failure. Injection is not applied.
+        """
         started = time.perf_counter()
         parsed = _parse_embedding(body)
         key = await self._authorize(api_key, parsed.model)
@@ -522,6 +581,8 @@ class GatewayService:
         cost: Decimal,
         status_code: int,
     ) -> None:
+        # Accounting runs after the answer exists. A ledger failure is logged, not turned into a 500,
+        # because the provider call already happened and the client should still get the text.
         latency_ms = (time.perf_counter() - started) * 1000
         self.metrics.requests.labels(
             model=model,
@@ -665,10 +726,34 @@ async def _replay(payload: dict[str, Any], request_id: str) -> AsyncIterator[byt
 
 
 def note_error(metrics: GatewayMetrics, *, model: str, status_code: int) -> None:
+    """Count a rejected request on the Prometheus counter. The exception handler calls this.
+
+    Args:
+        metrics: Process registry.
+        model: Model string or unknown.
+        status_code: HTTP status.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
     metrics.requests.labels(model=model or "unknown", provider="none", status=str(status_code), cache="none").inc()
 
 
 def public_error(exc: GatewayError) -> JSONResponse:
+    """Render a GatewayError as JSON and set Retry-After on 429.
+
+    Args:
+        exc: Error raised by the pipeline.
+
+    Returns:
+        JSONResponse with the OpenAI error envelope.
+
+    Raises:
+        Nothing.
+    """
     headers: dict[str, str] = {}
     if isinstance(exc, RateLimitError):
         headers["Retry-After"] = str(max(1, int(exc.retry_after)))

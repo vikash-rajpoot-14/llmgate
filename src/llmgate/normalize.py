@@ -1,4 +1,9 @@
-"""Request normalization shared by caching, guardrails, and token estimates."""
+"""Request normalization shared by caching, guardrails, and token estimates.
+
+``fingerprint`` is the exact-cache key. ``messages_text`` feeds injection
+and the semantic embedder. ``estimate_tokens`` is the TPM pre-charge when
+the provider has not reported usage yet.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +13,17 @@ from typing import Any
 
 
 def content_to_text(content: Any) -> str:
+    """Flatten a message content field into text for hashing, PII, and injection.
+
+    Args:
+        content: A string, a list of text parts, or None.
+
+    Returns:
+        Joined text. Image parts are skipped.
+
+    Raises:
+        Nothing.
+    """
     if content is None:
         return ""
     if isinstance(content, str):
@@ -26,6 +42,17 @@ def content_to_text(content: Any) -> str:
 
 
 def messages_text(messages: Any) -> str:
+    """Join messages as 'role: text' lines.
+
+    Args:
+        messages: The raw messages array, or anything else (treated as empty).
+
+    Returns:
+        One block of text for the injection classifier and the semantic embedder.
+
+    Raises:
+        Nothing.
+    """
     if not isinstance(messages, list):
         return ""
     chunks: list[str] = []
@@ -46,6 +73,17 @@ def estimate_tokens(text: str) -> int:
 
 
 def embedding_input_text(value: Any) -> str:
+    """Turn an embeddings input into one string for redaction and token estimates.
+
+    Args:
+        value: A string, a list of strings, or token-id lists.
+
+    Returns:
+        Newline-joined text.
+
+    Raises:
+        Nothing.
+    """
     if isinstance(value, str):
         return value
     if isinstance(value, list):

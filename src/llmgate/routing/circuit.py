@@ -1,4 +1,9 @@
-"""Per-process circuit breaker. State is not shared across workers."""
+"""Per-process circuit breaker in front of each provider.
+
+``Router._retry`` calls ``before_call`` then ``record_success`` or
+``record_failure``. State is memory in this worker, not Redis, so two
+uvicorn workers can disagree about whether OpenAI is down.
+"""
 
 from __future__ import annotations
 
@@ -12,12 +17,20 @@ from llmgate.errors import CircuitOpenError
 
 
 class CircuitState(Enum):
+    """Three states. Closed is healthy. Open fails fast. Half-open is the trial call."""
+
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"
 
 
 class CircuitBreaker:
+    """Counts retryable failures for one provider name.
+
+    A 400 does not come here as a failure. ``Router`` records success for
+    those so a bad prompt cannot open the breaker.
+    """
+
     def __init__(
         self,
         name: str,
@@ -39,9 +52,16 @@ class CircuitBreaker:
         self._lock = asyncio.Lock()
 
     async def before_call(self) -> None:
+        """Allow the call, or raise if the breaker should fail fast.
+
+        Raises:
+            CircuitOpenError: Still inside the recovery window, or the half-open
+                trial slots are already taken.
+        """
         async with self._lock:
             now = self._clock()
             if self.state is CircuitState.OPEN:
+                # Recovery window elapsed: let a single trial through (half-open).
                 if now - self.opened_at < self.recovery_seconds:
                     raise CircuitOpenError(f"circuit open for {self.name}", provider=self.name)
                 self.state = CircuitState.HALF_OPEN
@@ -55,12 +75,14 @@ class CircuitBreaker:
                 self.half_open_inflight += 1
 
     async def record_success(self) -> None:
+        """Close the breaker. A successful half-open trial lands here too."""
         async with self._lock:
             self.failures = 0
             self.half_open_inflight = 0
             self.state = CircuitState.CLOSED
 
     async def record_failure(self) -> None:
+        """Count one retryable failure. Half-open fails straight back to open."""
         async with self._lock:
             self.failures += 1
             if self.state is CircuitState.HALF_OPEN:
@@ -74,12 +96,20 @@ class CircuitBreaker:
 
 
 class CircuitBreakerRegistry:
+    """One breaker per provider name, created on first use.
+
+    Args:
+        settings: Threshold and recovery window.
+        clock: Injectable monotonic clock. Tests move it by hand.
+    """
+
     def __init__(self, settings: Settings, clock: Callable[[], float] | None = None) -> None:
         self._settings = settings
         self._clock = clock or time.monotonic
         self._breakers: dict[str, CircuitBreaker] = {}
 
     def for_provider(self, name: str) -> CircuitBreaker:
+        """Return the breaker for ``name``, creating it from settings if needed."""
         breaker = self._breakers.get(name)
         if breaker is None:
             breaker = CircuitBreaker(
@@ -93,4 +123,5 @@ class CircuitBreakerRegistry:
         return breaker
 
     def snapshot(self) -> dict[str, str]:
+        """Map provider name to ``closed``, ``open``, or ``half_open`` for metrics."""
         return {name: breaker.state.value for name, breaker in self._breakers.items()}

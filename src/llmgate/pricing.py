@@ -13,6 +13,8 @@ from decimal import Decimal
 
 @dataclass(frozen=True)
 class ModelPrice:
+    """USD per 1,000,000 tokens. prompt_per_million and completion_per_million are separate."""
+
     prompt_per_million: Decimal
     completion_per_million: Decimal
 
@@ -32,6 +34,17 @@ _FALLBACK = ModelPrice(Decimal("1"), Decimal("2"))
 
 
 def load_prices(raw_json: str = "") -> dict[str, ModelPrice]:
+    """Start from the built-in table and overlay LLMGATE_PRICING_JSON.
+
+    Args:
+        raw_json: Object of {model: {prompt, completion}}. Empty keeps the defaults.
+
+    Returns:
+        Model name to ModelPrice. Unknown models later use the $1/$2 fallback inside usage_cost.
+
+    Raises:
+        ValueError when the JSON is not an object.
+    """
     table = {name: ModelPrice(Decimal(prompt), Decimal(completion)) for name, (prompt, completion) in _DEFAULTS.items()}
     if not raw_json.strip():
         return table
@@ -53,6 +66,24 @@ def usage_cost(
     completion_tokens: int,
     table: dict[str, ModelPrice],
 ) -> Decimal:
+    """USD for one call from the static table.
+
+    Unknown models use $1 / $2 per million tokens so a new model name still
+    produces a number. Cache hits should pass zeros or skip this; the gateway
+    passes a computed cost only for provider calls and stores 0 on a hit.
+
+    Args:
+        model: Public model name.
+        prompt_tokens: Provider usage, or the character estimate when it omitted usage.
+        completion_tokens: Same, for the assistant side.
+        table: Result of ``load_prices``.
+
+    Returns:
+        Quantized to 8 decimal places so it fits ``Numeric(16, 8)``.
+
+    Raises:
+        Nothing.
+    """
     price = table.get(model, _FALLBACK)
     prompt = Decimal(prompt_tokens) * price.prompt_per_million
     completion = Decimal(completion_tokens) * price.completion_per_million

@@ -1,3 +1,8 @@
+# Local stack that needs no provider API key.
+# mock speaks the OpenAI HTTP API and is the gateway's OpenAI base URL.
+# The demo key and admin token below are for a laptop only.
+# Prometheus and Grafana are part of the stack; the published Locust run
+# started only postgres, redis, mock, and gateway.
 services:
   postgres:
     image: postgres:16-alpine

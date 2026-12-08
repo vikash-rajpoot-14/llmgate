@@ -1,4 +1,8 @@
-"""Prometheus metrics for the gateway process."""
+"""Prometheus metrics for the gateway process.
+
+``/metrics`` renders this registry. Labels are model, provider, status,
+and cache so a dashboard can split hits from misses.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ from prometheus_client import (
 
 
 class GatewayMetrics:
+    """Counters and histograms for one process. Tests pass their own CollectorRegistry so apps do not clash."""
+
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
         self.registry = registry or CollectorRegistry()
         self.up = Gauge("llmgate_up", "1 when the process is serving.", registry=self.registry)
@@ -56,8 +62,24 @@ class GatewayMetrics:
         )
 
     def render(self) -> bytes:
+        """Prometheus exposition text.
+
+        Returns:
+            bytes for the /metrics body.
+
+        Raises:
+            Nothing.
+        """
         return generate_latest(self.registry)
 
     @property
     def content_type(self) -> str:
+        """Content-Type Prometheus expects, including the version parameter.
+
+        Returns:
+            The prometheus_client constant.
+
+        Raises:
+            Nothing.
+        """
         return CONTENT_TYPE_LATEST

@@ -1,4 +1,9 @@
-"""Minimal SSE reader for provider streaming responses."""
+"""Minimal SSE reader shared by the three provider adapters.
+
+Providers disagree on event names. They agree on blank-line-separated
+blocks and ``data:`` lines. This iterator yields the joined data payload
+and leaves the JSON mapping to each adapter.
+"""
 
 from __future__ import annotations
 

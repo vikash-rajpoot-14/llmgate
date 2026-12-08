@@ -1,4 +1,8 @@
-"""Request ids on every response, including streaming responses."""
+"""Request ids on every response, including streaming responses.
+
+Runs before the route. The id it stores on ``scope['state']`` is what
+``GatewayService`` puts in the ledger and on ``X-Request-Id``.
+"""
 
 from __future__ import annotations
 
@@ -21,12 +25,29 @@ _QUIET = {"/healthz", "/readyz", "/metrics"}
 
 
 def valid_request_id(value: str) -> bool:
+    """Accept a client request id only when it is short and URL-safe.
+
+    Args:
+        value: Raw X-Request-Id header.
+
+    Returns:
+        True for 1 to 64 characters of letters, digits, hyphen, or underscore.
+
+    Raises:
+        Nothing.
+    """
     if not 1 <= len(value) <= 64:
         return False
     return all(char.isalnum() or char in "-_" for char in value)
 
 
 class RequestContextMiddleware:
+    """ASGI middleware that assigns X-Request-Id and writes one access log line.
+
+    Health, readiness, and metrics are not logged. Prompt bodies are not logged.
+    Implemented as raw ASGI so streaming responses are not buffered.
+    """
+
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 

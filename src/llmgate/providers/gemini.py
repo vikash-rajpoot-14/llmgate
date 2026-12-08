@@ -1,4 +1,11 @@
-"""Google Gemini generateContent, normalized to the OpenAI schema."""
+"""Google Gemini generateContent, normalized to the OpenAI schema.
+
+Each SSE event from ``streamGenerateContent?alt=sse`` carries only the new
+text, not the full answer so far. That text becomes one OpenAI content delta.
+``finishReason`` ``STOP`` maps to ``stop``, ``MAX_TOKENS`` to ``length``,
+``SAFETY`` to ``content_filter``. Embeddings use ``batchEmbedContents`` and
+are wrapped in the OpenAI list shape.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +29,11 @@ _STOP = {"STOP": "stop", "MAX_TOKENS": "length", "SAFETY": "content_filter"}
 
 
 class GeminiProvider(BaseProvider):
+    """generateContent and batchEmbedContents adapter.
+
+    System text becomes systemInstruction. user and assistant become user and model contents.
+    """
+
     def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
         super().__init__("gemini", configured=bool(settings.gemini_api_key))
         self._settings = settings
@@ -74,6 +86,20 @@ class GeminiProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> ChatResult:
+        """POST :generateContent and map candidates[0] to a chat completion.
+
+        Args:
+            body: OpenAI-shaped body.
+            upstream_model: Gemini model id, not URL-encoded by the caller.
+            public_model: Response model.
+            request_id: chatcmpl id suffix.
+
+        Returns:
+            ChatResult. Token counts prefer usageMetadata.
+
+        Raises:
+            RetryableProviderError or NonRetryableProviderError.
+        """
         try:
             response = await self._client.post(
                 self._model_url(upstream_model, "generateContent"),
@@ -111,6 +137,20 @@ class GeminiProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> AsyncIterator[StreamChunk]:
+        """POST streamGenerateContent with alt=sse. Each event's text is one new delta, not the full answer.
+
+        Args:
+            body: OpenAI-shaped body.
+            upstream_model: Gemini model id.
+            public_model: Response model.
+            request_id: Chunk id suffix.
+
+        Returns:
+            StreamChunk iterator. The last content chunk carries finish_reason and usage.
+
+        Raises:
+            Provider errors before the first yield when the status is bad.
+        """
         url = self._model_url(upstream_model, "streamGenerateContent") + "?alt=sse"
         try:
             async with self._client.stream(
@@ -185,6 +225,19 @@ class GeminiProvider(BaseProvider):
         upstream_model: str,
         public_model: str,
     ) -> EmbeddingResult:
+        """POST batchEmbedContents. Token-id inputs are rejected because Gemini wants text.
+
+        Args:
+            body: Embeddings body.
+            upstream_model: Gemini embedding model.
+            public_model: Response model.
+
+        Returns:
+            EmbeddingResult in the OpenAI list shape.
+
+        Raises:
+            NonRetryableProviderError when input is not strings. RetryableProviderError on 5xx and timeouts.
+        """
         raw_input = body.get("input")
         texts = _string_inputs(raw_input)
         if texts is None:

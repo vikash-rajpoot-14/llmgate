@@ -1,3 +1,6 @@
+# Developer tasks for LLMGate.
+# `make test` runs unit tests and the Docker integration tests.
+# `make bench` prints a Locust CSV. It does not start the stack.
 .PHONY: install lint format typecheck test test-unit test-integration run compose bench
 
 install:

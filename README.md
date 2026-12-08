@@ -182,6 +182,7 @@ The difference between the bypass run and the direct mock, using those percentil
 
 ## Docs
 
+- [docs/CODE_WALKTHROUGH.md](docs/CODE_WALKTHROUGH.md) traces one request through the functions
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 - [SECURITY.md](SECURITY.md)

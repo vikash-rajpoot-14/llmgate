@@ -1,3 +1,7 @@
+# Multi-stage image for the gateway process.
+# The build stage installs the package into /install. The runtime stage
+# copies that tree, runs as uid 10001, and serves uvicorn on port 8000.
+# Alembic files stay in the image so LLMGATE_RUN_MIGRATIONS can run on boot.
 FROM python:3.12-slim AS build
 
 WORKDIR /src

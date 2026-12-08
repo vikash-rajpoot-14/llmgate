@@ -1,4 +1,8 @@
-"""What a cache hit returns to the gateway."""
+"""What a cache hit returns to the gateway.
+
+Both caches store this envelope: the OpenAI JSON, the provider name, and
+the token counts used for TPM and the ledger.
+"""
 
 from __future__ import annotations
 
@@ -9,12 +13,25 @@ from typing import Any
 
 @dataclass
 class CacheEntry:
+    """What both caches store: the OpenAI JSON body, who produced it, and token counts.
+
+    The gateway replays payload on a hit and uses the token counts for TPM and the ledger.
+    """
+
     provider: str
     payload: dict[str, Any]
     prompt_tokens: int
     completion_tokens: int
 
     def dump(self) -> str:
+        """Serialize this entry for Redis.
+
+        Returns:
+            Compact JSON.
+
+        Raises:
+            Nothing.
+        """
         return json.dumps(
             {
                 "provider": self.provider,
@@ -27,6 +44,17 @@ class CacheEntry:
 
 
 def load_entry(raw: str | bytes | None) -> CacheEntry | None:
+    """Parse a cache value. Corrupt payloads are misses, not errors.
+
+    Args:
+        raw: Redis string or bytes, or None.
+
+    Returns:
+        CacheEntry or None.
+
+    Raises:
+        Nothing.
+    """
     if raw is None:
         return None
     if isinstance(raw, bytes):

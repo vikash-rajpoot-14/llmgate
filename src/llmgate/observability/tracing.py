@@ -1,4 +1,8 @@
-"""Optional OpenTelemetry export. Disabled unless LLMGATE_OTEL_ENABLED=true."""
+"""Optional OpenTelemetry export. Disabled unless ``LLMGATE_OTEL_ENABLED`` is true.
+
+Instrumentation wraps the FastAPI app. It does not change the chat pipeline.
+Spans are exported only when ``LLMGATE_OTEL_ENDPOINT`` is set.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,18 @@ _instrumented: set[int] = set()
 
 
 def setup_tracing(app: FastAPI, settings: Settings) -> None:
+    """Turn on FastAPI tracing when LLMGATE_OTEL_ENABLED is true.
+
+    Args:
+        app: App to instrument. Instrumentation is skipped if this app was already instrumented.
+        settings: Reads otel_enabled, otel_endpoint, and service_name.
+
+    Returns:
+        Nothing. With no endpoint the provider exists but does not export.
+
+    Raises:
+        Nothing.
+    """
     global _provider_ready
     if not settings.otel_enabled:
         return

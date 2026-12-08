@@ -1,4 +1,8 @@
-"""OpenAI-compatible request bodies the gateway accepts."""
+"""OpenAI-compatible request bodies the gateway accepts.
+
+``GatewayService`` validates with these models first. Extra fields are
+allowed so the OpenAI adapter can forward tools and future parameters.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatMessage(BaseModel):
+    """One OpenAI message. Extra fields are kept so tool_call_id and names survive validation."""
+
     model_config = ConfigDict(extra="allow")
 
     role: str
@@ -15,6 +21,8 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
+    """Fields the gateway validates before the pipeline. Unknown OpenAI fields are allowed and forwarded."""
+
     model_config = ConfigDict(extra="allow")
 
     model: str
@@ -31,6 +39,8 @@ class ChatCompletionRequest(BaseModel):
 
 
 class EmbeddingRequest(BaseModel):
+    """Embeddings body. input may be a string or a list of strings or token ids."""
+
     model_config = ConfigDict(extra="allow")
 
     model: str

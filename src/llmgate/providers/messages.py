@@ -1,4 +1,9 @@
-"""Turn OpenAI chat messages into provider-specific transcripts."""
+"""Turn OpenAI chat messages into provider-specific transcripts.
+
+Used by Anthropic and Gemini before the HTTP call. System messages are
+pulled out. Consecutive same-role turns are merged because those APIs
+require alternating roles.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +13,17 @@ from llmgate.normalize import content_to_text
 
 
 def split_system(messages: Any) -> tuple[str, list[dict[str, str]]]:
+    """Pull system messages out of an OpenAI messages array.
+
+    Args:
+        messages: Raw list. Non-lists become empty.
+
+    Returns:
+        Tuple of joined system text and the remaining user/assistant turns. Tool roles become user text.
+
+    Raises:
+        Nothing.
+    """
     system_parts: list[str] = []
     dialog: list[dict[str, str]] = []
     if not isinstance(messages, list):
@@ -28,6 +44,18 @@ def split_system(messages: Any) -> tuple[str, list[dict[str, str]]]:
 
 
 def merge_roles(messages: list[dict[str, str]], *, first_role: str) -> list[dict[str, str]]:
+    """Collapse consecutive same-role turns. Anthropic and Gemini require alternating roles.
+
+    Args:
+        messages: Already role-mapped turns.
+        first_role: user for both Anthropic and Gemini.
+
+    Returns:
+        Turns whose first role is first_role. An empty dialog becomes a single placeholder turn.
+
+    Raises:
+        Nothing.
+    """
     merged: list[dict[str, str]] = []
     for message in messages:
         if merged and merged[-1]["role"] == message["role"]:

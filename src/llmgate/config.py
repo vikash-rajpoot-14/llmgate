@@ -1,4 +1,9 @@
-"""Runtime configuration loaded from the environment."""
+"""Runtime configuration loaded from the environment.
+
+Every field is ``LLMGATE_`` plus the name in upper case. The gateway reads
+this once at startup. Routing, cache thresholds, and provider keys all
+come from here.
+"""
 
 from __future__ import annotations
 
@@ -114,6 +119,14 @@ class Settings(BaseSettings):
         return self
 
     def insecure_defaults(self) -> list[str]:
+        """List human-readable warnings for demo tokens and auth disabled.
+
+        Returns:
+            Warning strings. Empty when the process is locked down.
+
+        Raises:
+            Nothing.
+        """
         notes: list[str] = []
         if self.admin_token in {"", "change-me"}:
             notes.append("admin token is the default; set LLMGATE_ADMIN_TOKEN")
@@ -126,8 +139,24 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """Return the process-wide Settings, cached after the first read of the environment.
+
+    Returns:
+        Settings. Tests call reset_settings_cache after changing env vars.
+
+    Raises:
+        Nothing.
+    """
     return Settings()
 
 
 def reset_settings_cache() -> None:
+    """Drop the cached Settings so the next get_settings rereads the environment.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
     get_settings.cache_clear()

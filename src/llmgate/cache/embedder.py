@@ -19,21 +19,62 @@ _TOKEN = re.compile(r"[a-z0-9]+")
 
 
 class Embedder(Protocol):
+    """Anything that maps text to a fixed-length vector for the semantic cache."""
+
     dim: int
 
-    async def embed(self, text: str) -> list[float]: ...
+    async def embed(self, text: str) -> list[float]:
+        """Embed one prompt.
+
+        Args:
+            text: Joined message text.
+
+        Returns:
+            Float vector of length dim.
+
+        Raises:
+            ValueError from ProviderEmbedder when the upstream dimension does not match.
+        """
+        ...
 
 
 class LocalEmbedder:
+    """Deterministic feature hash. Similar sentences land near each other.
+
+    This is not a neural embedding model. It is the default so semantic cache works with no API key.
+    """
+
     def __init__(self, dim: int = 128) -> None:
         if dim < 8:
             raise ValueError("embedding dimension must be at least 8")
         self.dim = dim
 
     async def embed(self, text: str) -> list[float]:
+        """Async wrapper around embed_sync.
+
+        Args:
+            text: Prompt text.
+
+        Returns:
+            L2-normalized vector.
+
+        Raises:
+            Nothing.
+        """
         return self.embed_sync(text)
 
     def embed_sync(self, text: str) -> list[float]:
+        """Hash unigrams and bigrams into dim buckets with random signs, then L2-normalize.
+
+        Args:
+            text: Prompt text. Case is folded.
+
+        Returns:
+            A zero vector when the text has no alphanumeric tokens, otherwise a unit vector.
+
+        Raises:
+            Nothing.
+        """
         vector = [0.0] * self.dim
         tokens = _TOKEN.findall(text.lower())
         if not tokens:
@@ -51,12 +92,28 @@ class LocalEmbedder:
 
 
 class ProviderEmbedder:
+    """Call a provider embeddings API for semantic-cache vectors.
+
+    The vector length must equal semantic_cache_dim or the cache refuses the value.
+    """
+
     def __init__(self, provider: BaseProvider, model: str, dim: int) -> None:
         self.provider = provider
         self.model = model
         self.dim = dim
 
     async def embed(self, text: str) -> list[float]:
+        """Embed text with the configured provider, not via the public gateway route.
+
+        Args:
+            text: Prompt text.
+
+        Returns:
+            The first embedding from the provider payload.
+
+        Raises:
+            ValueError when the payload has no vector or the dimension mismatches.
+        """
         result = await self.provider.embeddings(
             {"model": self.model, "input": text},
             upstream_model=self.model,

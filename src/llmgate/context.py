@@ -1,4 +1,9 @@
-"""Wires settings to the objects that serve a request."""
+"""Wires settings to the objects that serve a request.
+
+``build_context`` is the composition root: HTTP client, providers, router,
+caches, key service, and ``GatewayService``. The lifespan and the tests
+both call it.
+"""
 
 from __future__ import annotations
 
@@ -34,6 +39,11 @@ from llmgate.services.gateway import GatewayService
 
 @dataclass
 class AppContext:
+    """The objects a request needs, hung off app.state.ctx.
+
+    Tests build this with fakes. Lifespan builds it from the environment and closes what it opened.
+    """
+
     settings: Settings
     engine: AsyncEngine
     text_redis: TextRedis
@@ -47,6 +57,14 @@ class AppContext:
     owns_http: bool = True
 
     async def aclose(self) -> None:
+        """Close clients this context created. Injected fakes are left to the test.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
         if self.owns_http:
             await self.http.aclose()
         if self.owns_redis:
@@ -66,6 +84,22 @@ async def build_context(
     http_client: httpx.AsyncClient | None = None,
     metrics: GatewayMetrics | None = None,
 ) -> AppContext:
+    """Construct providers, caches, the router, and GatewayService.
+
+    Args:
+        settings: Process settings.
+        text_redis: Override for tests. None opens redis.asyncio with decoded strings.
+        vector_redis: Override for tests. None opens a binary Redis client.
+        engine: Override for tests. None opens settings.database_url.
+        http_client: Shared httpx client for providers and Langfuse.
+        metrics: Override so tests can inspect one registry.
+
+    Returns:
+        AppContext. Call semantic_cache.setup before serving.
+
+    Raises:
+        Nothing.
+    """
     owns_engine = engine is None
     owns_redis = text_redis is None
     owns_http = http_client is None
@@ -160,4 +194,15 @@ def _embedder(settings: Settings, providers: dict[str, BaseProvider]) -> Embedde
 
 
 def price_table(settings: Settings) -> dict[str, ModelPrice]:
+    """Load the built-in prices plus LLMGATE_PRICING_JSON.
+
+    Args:
+        settings: Source of the optional JSON override.
+
+    Returns:
+        Map of model name to ModelPrice.
+
+    Raises:
+        ValueError when the JSON is not an object of price entries.
+    """
     return load_prices(settings.pricing_json)

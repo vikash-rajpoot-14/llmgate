@@ -1,4 +1,9 @@
-"""OpenAI-compatible, health, metrics, and admin routes."""
+"""HTTP surface: OpenAI routes, health, metrics, and the admin API.
+
+Chat and embeddings do almost no work here. They parse JSON and call
+``GatewayService``, which owns the pipeline order (auth, injection, rate
+limit, cache, provider, ledger). Read ``services/gateway.py`` for that order.
+"""
 
 from __future__ import annotations
 
@@ -54,6 +59,17 @@ def _require_admin(request: Request, authorization: str | None) -> None:
 
 
 def hashlib_digest(value: str) -> bytes:
+    """SHA-256 the admin token so compare_digest does not throw on different lengths.
+
+    Args:
+        value: The configured token or the presented bearer token.
+
+    Returns:
+        32 raw digest bytes.
+
+    Raises:
+        Nothing.
+    """
     import hashlib
 
     return hashlib.sha256(value.encode("utf-8")).digest()
@@ -61,11 +77,30 @@ def hashlib_digest(value: str) -> bytes:
 
 @meta_router.get("/healthz")
 async def healthz() -> dict[str, str]:
+    """Liveness. Does not touch Redis or Postgres.
+
+    Returns:
+        {"status": "ok"} with HTTP 200.
+
+    Raises:
+        Nothing.
+    """
     return {"status": "ok"}
 
 
 @meta_router.get("/readyz")
 async def readyz(request: Request) -> Response:
+    """Readiness. 200 only when Redis answers PING and Postgres answers SELECT 1.
+
+    Args:
+        request: Used to reach the process AppContext.
+
+    Returns:
+        JSON with redis, postgres, and semantic_cache. 503 when a dependency is down.
+
+    Raises:
+        Nothing.
+    """
     ctx = _ctx(request)
     redis_ok = False
     try:
@@ -90,12 +125,34 @@ async def readyz(request: Request) -> Response:
 
 @meta_router.get("/metrics")
 async def metrics(request: Request) -> Response:
+    """Prometheus text from this process's registry.
+
+    Args:
+        request: Used to reach GatewayMetrics.
+
+    Returns:
+        Response body from generate_latest.
+
+    Raises:
+        Nothing.
+    """
     ctx = _ctx(request)
     return Response(content=ctx.metrics.render(), media_type=ctx.metrics.content_type)
 
 
 @openai_router.get("/v1/models")
 async def list_models(request: Request) -> dict[str, Any]:
+    """OpenAI model list. With auth on, a key allowlist hides the other names.
+
+    Args:
+        request: Optional bearer key.
+
+    Returns:
+        {"object": "list", "data": [...]} owned_by is the primary provider.
+
+    Raises:
+        AuthenticationError when auth is on and the key is missing or unknown.
+    """
     ctx = _ctx(request)
     allowed: set[str] | None = None
     if ctx.settings.auth_enabled:
@@ -119,6 +176,21 @@ async def list_models(request: Request) -> dict[str, Any]:
 
 @openai_router.post("/v1/chat/completions")
 async def chat_completions(request: Request) -> Response:
+    """OpenAI chat endpoint. The pipeline lives in ``GatewayService.chat``.
+
+    Order there, not here: validate, authenticate and budget, injection,
+    RPM/TPM reserve, PII redact, exact then semantic cache, provider with
+    fallback, optional PII restore, usage and cost.
+
+    Args:
+        request: JSON body plus ``Authorization`` and ``X-LLMGate-Cache``.
+
+    Returns:
+        JSON completion or an SSE stream. Gateway headers are set downstream.
+
+    Raises:
+        GatewayError: Any rejected or failed call, rendered by the app handler.
+    """
     ctx = _ctx(request)
     body = await _json_object(request)
     return await ctx.gateway.chat(
@@ -131,6 +203,17 @@ async def chat_completions(request: Request) -> Response:
 
 @openai_router.post("/v1/embeddings")
 async def embeddings(request: Request) -> Response:
+    """OpenAI embeddings endpoint. Delegates to GatewayService.embeddings.
+
+    Args:
+        request: JSON body with model and input.
+
+    Returns:
+        JSON embedding list, or the OpenAI error envelope.
+
+    Raises:
+        GatewayError from the service.
+    """
     ctx = _ctx(request)
     body = await _json_object(request)
     return await ctx.gateway.embeddings(
@@ -142,6 +225,8 @@ async def embeddings(request: Request) -> Response:
 
 
 class CreateKeyBody(BaseModel):
+    """Body for POST /admin/keys. budget_usd omitted means no cap. models empty means every model."""
+
     name: str = Field(min_length=1, max_length=200)
     rpm_limit: int = Field(default=60, gt=0)
     tpm_limit: int = Field(default=100_000, gt=0)
@@ -155,6 +240,19 @@ async def create_key(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    """Mint a virtual key. The plaintext api_key is in this response only.
+
+    Args:
+        payload: Name, rpm, tpm, optional budget, optional allowlist.
+        request: Carries the app context.
+        authorization: Bearer admin token.
+
+    Returns:
+        Key metadata plus api_key.
+
+    Raises:
+        AuthenticationError when the admin token does not match.
+    """
     _require_admin(request, authorization)
     info, raw = await _ctx(request).keys.create(
         name=payload.name,
@@ -180,6 +278,18 @@ async def list_keys(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    """List keys without secrets. spent_usd is the current 30-day window.
+
+    Args:
+        request: App context.
+        authorization: Bearer admin token.
+
+    Returns:
+        {"data": [key, ...]}.
+
+    Raises:
+        AuthenticationError on a bad admin token.
+    """
     _require_admin(request, authorization)
     keys = await _ctx(request).keys.list_keys()
     return {
@@ -206,6 +316,19 @@ async def revoke_key(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    """Mark a key inactive. Later bearer calls with that secret return 401.
+
+    Args:
+        key_id: UUID from create.
+        request: App context.
+        authorization: Bearer admin token.
+
+    Returns:
+        {"id", "revoked": true}.
+
+    Raises:
+        HTTPException 404 when the id is missing or already revoked. AuthenticationError for the admin token.
+    """
     _require_admin(request, authorization)
     revoked = await _ctx(request).keys.revoke(key_id)
     if not revoked:
@@ -220,6 +343,20 @@ async def usage(
     key_id: str | None = None,
     hours: int = 24,
 ) -> dict[str, Any]:
+    """Sum the ledger over the last hours, optionally for one key.
+
+    Args:
+        request: App context.
+        authorization: Bearer admin token.
+        key_id: Filter, or None for every key.
+        hours: Lookback. Clamped by the handler to 1..2160.
+
+    Returns:
+        Totals plus a per-model breakdown. cost_usd is a string so JSON keeps precision.
+
+    Raises:
+        InvalidRequestError when hours is out of range. AuthenticationError for the admin token.
+    """
     _require_admin(request, authorization)
     if hours < 1 or hours > 24 * 90:
         raise InvalidRequestError("hours must be between 1 and 2160")

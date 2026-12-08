@@ -1,4 +1,11 @@
-"""OpenAI adapter. The wire format is already the public schema."""
+"""OpenAI adapter. The wire format is already the public schema.
+
+Used for real OpenAI and for the Compose mock, which speaks the same paths.
+Streaming is passed through: each SSE JSON object is re-stamped with the
+public model name and ``chatcmpl-{request_id}``. ``stream_options.include_usage``
+asks the upstream for a final usage chunk so the ledger is not stuck with
+the character estimate.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +23,11 @@ from llmgate.providers.sse import iter_sse_data
 
 
 class OpenAIProvider(BaseProvider):
+    """Talks to /v1/chat/completions and /v1/embeddings.
+
+    configured is false without an API key, which also disables the Compose mock until LLMGATE_OPENAI_API_KEY is set.
+    """
+
     def __init__(self, settings: Settings, client: httpx.AsyncClient) -> None:
         super().__init__("openai", configured=bool(settings.openai_api_key))
         self._settings = settings
@@ -38,6 +50,20 @@ class OpenAIProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> ChatResult:
+        """POST the chat body and rewrite model plus id on the JSON.
+
+        Args:
+            body: Forwarded after null fields are dropped.
+            upstream_model: Replaces body model.
+            public_model: Written back onto the response.
+            request_id: chatcmpl id suffix.
+
+        Returns:
+            ChatResult. Token counts come from usage, or a character estimate of the assistant text.
+
+        Raises:
+            RetryableProviderError or NonRetryableProviderError.
+        """
         payload = _forward_body(body, upstream_model, stream=False)
         try:
             response = await self._client.post(
@@ -69,7 +95,23 @@ class OpenAIProvider(BaseProvider):
         public_model: str,
         request_id: str,
     ) -> AsyncIterator[StreamChunk]:
+        """Stream SSE from OpenAI, re-stamping each JSON event.
+
+        Args:
+            body: Client body.
+            upstream_model: Upstream model.
+            public_model: Response model.
+            request_id: Chunk id suffix.
+
+        Returns:
+            StreamChunk per data event. data None is [DONE].
+
+        Raises:
+            RetryableProviderError: Timeout, transport error, or 5xx before chunks flow.
+            NonRetryableProviderError: Other 4xx before chunks flow.
+        """
         payload = _forward_body(body, upstream_model, stream=True)
+        # Without this, many OpenAI streams omit usage and we fall back to len/4.
         payload["stream_options"] = {"include_usage": True}
         try:
             async with self._client.stream(
@@ -112,6 +154,19 @@ class OpenAIProvider(BaseProvider):
         upstream_model: str,
         public_model: str,
     ) -> EmbeddingResult:
+        """POST /embeddings and rewrite the model field.
+
+        Args:
+            body: Client body.
+            upstream_model: Upstream model.
+            public_model: Response model.
+
+        Returns:
+            EmbeddingResult.
+
+        Raises:
+            RetryableProviderError or NonRetryableProviderError.
+        """
         payload = {key: value for key, value in body.items() if value is not None}
         payload["model"] = upstream_model
         try:

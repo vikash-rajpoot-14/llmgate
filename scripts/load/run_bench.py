@@ -1,7 +1,9 @@
-"""Run the Locust plans and print the stats Locust wrote.
+"""Run the Locust plan and print the stats Locust wrote.
 
-This script does not invent numbers. It shells out to Locust and reprints the
-CSV row for ``/v1/chat/completions``.
+Point BENCH_HOST at the mock or at the gateway. This script does not invent
+numbers: it shells out to Locust and reprints the CSV row for
+``/v1/chat/completions``. The checked-in CSVs under docs/benchmarks came
+from this entry point.
 """
 
 from __future__ import annotations

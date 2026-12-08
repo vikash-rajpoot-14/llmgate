@@ -1,4 +1,10 @@
-"""Heuristic prompt-injection detector plus a small loader for replacements."""
+"""Heuristic prompt-injection detector plus a loader for a replacement.
+
+``GatewayService.chat`` calls ``InjectionGuard.inspect`` on the original
+message text, before PII placeholders. Policy ``block`` raises.
+``flag`` lets the call through and sets ``X-LLMGate-Injection: flagged``.
+``off`` skips the classifier. This is a phrase list, not a model.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +13,9 @@ import re
 from dataclasses import dataclass
 from typing import Protocol
 
+# Each rule is (regex, weight, name). The score of a prompt is the
+# highest matching weight, not the sum, so one strong phrase is enough
+# and a pile of weak overlaps cannot runaway-score past 1.
 _RULES: tuple[tuple[re.Pattern[str], float, str], ...] = (
     (
         re.compile(r"ignore (all |any )?(previous|prior|above) (instructions|prompts|rules)", re.I),
@@ -32,22 +41,60 @@ _RULES: tuple[tuple[re.Pattern[str], float, str], ...] = (
 
 @dataclass(frozen=True)
 class InjectionVerdict:
+    """Classifier output. score is 0..1. reasons lists the rule names that matched.
+
+    The guard clears reasons when the score is under the threshold so callers can trust 'reasons means flagged'.
+    """
+
     score: float
     reasons: list[str]
 
     @property
     def flagged(self) -> bool:
+        """True when there is a positive score and at least one reason.
+
+        Returns:
+            bool.
+
+        Raises:
+            Nothing.
+        """
         return self.score > 0 and bool(self.reasons)
 
 
 class InjectionClassifier(Protocol):
-    async def classify(self, text: str) -> InjectionVerdict: ...
+    """Plug-in point. Implement classify and set LLMGATE_INJECTION_CLASSIFIER to module:Class."""
+
+    async def classify(self, text: str) -> InjectionVerdict:
+        """Score one prompt.
+
+        Args:
+            text: Original message text.
+
+        Returns:
+            InjectionVerdict.
+
+        Raises:
+            Nothing.
+        """
+        ...
 
 
 class HeuristicInjectionClassifier:
     """Score is the strongest matching rule, capped at 1."""
 
     async def classify(self, text: str) -> InjectionVerdict:
+        """Score text as the max weight of matching rules.
+
+        Args:
+            text: Original message text.
+
+        Returns:
+            Verdict with reasons for every rule that hit. Score is the strongest weight.
+
+        Raises:
+            Nothing.
+        """
         reasons: list[str] = []
         score = 0.0
         for pattern, weight, name in _RULES:
@@ -58,12 +105,30 @@ class HeuristicInjectionClassifier:
 
 
 class InjectionGuard:
+    """Apply policy on top of whatever classifier is configured.
+
+    A score under ``threshold`` is treated as clean even if the classifier
+    returned reasons. The default threshold is 0.6, which is one strong rule.
+    """
+
     def __init__(self, classifier: InjectionClassifier, *, policy: str, threshold: float) -> None:
         self.classifier = classifier
         self.policy = policy
         self.threshold = threshold
 
     async def inspect(self, text: str) -> InjectionVerdict:
+        """Return a verdict the gateway can block or flag on.
+
+        Args:
+            text: Concatenated role-tagged messages, original wording.
+
+        Returns:
+            Empty reasons when the policy is off, the text is blank, or the
+            score is under the threshold.
+
+        Raises:
+            Nothing from this method. The gateway raises if policy is block.
+        """
         if self.policy == "off" or not text.strip():
             return InjectionVerdict(score=0.0, reasons=[])
         verdict = await self.classifier.classify(text)
